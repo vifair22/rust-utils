@@ -1,0 +1,7 @@
+main:
+  - log_level
+  - db_name
+
+Pushover:
+  - token
+  - user

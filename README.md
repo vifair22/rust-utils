@@ -1,0 +1,171 @@
+# MyUtils
+
+A collection of utilities for Rust applications, providing:
+
+- **Asynchronous SQLite DB access** (`db_module`)
+- **Asynchronous console + database logging** (`log_module`)
+- **Compile‑time‑merged YAML configuration** (`config_module`)
+- **Background Pushover notifications with retry** (`push_module`)
+- **Zero‑boilerplate startup & clean shutdown** via `AppGuard`
+
+---
+
+## Installation
+
+In your application’s `Cargo.toml`:
+
+```toml
+[dependencies]
+my_utils = { path = "../my_utils" }
+```
+
+---
+
+## Quick Start
+
+1. **Create** `src/required_keys.yaml` in your app to list any extra config sections/keys.
+2. **Edit** your `src/main.rs`:
+
+   ```rust
+   use my_utils::{
+       include_app_required_keys,
+       AppGuard,
+       console_print,
+       push,
+   };
+
+   // Merge library defaults + your app’s schema at compile time:
+   include_app_required_keys!("required_keys.yaml");
+
+   fn main() {
+       // Initialize DB → Logging → Push, returns guard for clean shutdown:
+       let _guard = AppGuard::init();
+
+       console_print("Starting up", "info");
+
+       // … your application logic …
+
+       push("Hello", "This message will be sent via Pushover");
+       console_print("Shutting down", "info");
+       // `_guard` is dropped here → subsystems shut down in reverse order.
+   }
+   ```
+
+3. **Build** and **run**:
+
+   ```bash
+   cargo build --release
+   ./target/release/your_app
+   ```
+
+   On first run, if no `config.yaml` exists next to the binary, a blank template covering _all_ required keys (library + app) will be written out, and the program will exit. Fill in the values and rerun.
+
+---
+
+## Modules & Public API
+
+### `db_module`
+
+- **`execute(sql: &str, params: Vec<SqlValue>) -> Result<Vec<Vec<SqlValue>>, DbError>`**  
+  Run a `SELECT`‐style query on a background thread; returns all rows.
+
+- **`execute_non_query(sql: &str, params: Vec<SqlValue>) -> Result<(), DbError>`**  
+  Run `INSERT`/`UPDATE`/`DELETE`.
+
+- **`shutdown()`**  
+  Cleanly stops the DB thread (automatically called by `AppGuard`).
+
+- **Types**  
+  - `SqlValue` (enum covering INTEGER / REAL / TEXT / BLOB / NULL)  
+  - `DbError` (wrapper around SQLite errors and channel send/recv errors)
+
+### `log_module`
+
+- **`console_print(msg: &str, level: &str)`**  
+  Prints timestamped, colorized messages to stdout and enqueues them for asynchronous insertion into the `logs` table.
+
+- **`set_log_level(level: &str)`**  
+  Dynamically raise or lower the active log level (`"debug"`, `"info"`, `"warning"`, `"error"`).
+
+- **`shutdown_logger()`**  
+  Flushes any pending log writes and stops the logging thread (automatically called by `AppGuard`).
+
+### `config_module`
+
+- **`include_app_required_keys!("path/to/your/src/required_keys.yaml")`**  
+  Macro to merge library defaults (`main`, `Pushover`) with your application’s extra sections/keys at compile time.  
+  Place at the top of your `main.rs`, before any `Config::get()`.
+
+- **`Config::get() -> &Config`**  
+  Loads (or first‑run: writes) `config.yaml` next to the exe, validates it against the _fixed_ compile‑time schema, sets the global log level, and returns a singleton.
+
+- **`Config` methods**  
+  - `get_section(name: &str) -> Option<&Mapping>`  
+  - `get_all() -> &Mapping`
+
+### `push_module`
+
+- **`push(title: &str, message: &str)`**  
+  Convenience wrapper around a builder. Queues a message (splitting it if >1024 chars) into the `push` table for the background worker.
+
+- **`shutdown_push_worker()`**  
+  Stops the push worker thread, ensuring all queued notifications have been sent or marked failed (automatically called by `AppGuard`).
+
+---
+
+## Clean Startup & Shutdown with `AppGuard`
+
+Rather than scattering `initialize()` and `shutdown_*()` calls, simply do:
+
+```rust
+let _guard = AppGuard::init();
+```
+
+- **On creation**:  
+  1. Opens/creates SQLite database & starts the DB thread  
+  2. Creates the `logs` table & starts the logger thread  
+  3. Creates the `push` table & starts the push worker thread  
+
+- **On drop** (when `_guard` goes out of scope at the end of `main`):  
+  1. Flushes & stops the logger  
+  2. Stops the push worker  
+  3. Stops the DB thread  
+
+This guarantees a clean, ordered teardown _before_ Rust destroys statics or kills remaining threads.
+
+---
+
+## Extended Schema Workflow
+
+1. **Library defaults** are defined in `my_utils/required_keys.yaml`:
+
+   ```yaml
+   main:
+     - log_level
+     - db_name
+
+   Pushover:
+     - token
+     - user
+   ```
+
+2. **App‑specific additions** go in your own `src/required_keys.yaml`:
+
+   ```yaml
+   Slack:
+     - webhook_url
+     - channel
+
+   Redis:
+     - url
+     - db
+   ```
+
+3. **Compile time merge**:  
+   `include_app_required_keys!("required_keys.yaml")` reads both files and bakes a single schema into your binary.
+
+4. **First run** (no `config.yaml` next to the exe):  
+   The library writes out a blank `config.yaml` covering _all_ required sections/keys and exits. Fill it in and rerun.
+
+5. **Subsequent runs**:  
+   `Config::get()` loads & validates your filled‑in `config.yaml`, then your subsystems start using those settings.
