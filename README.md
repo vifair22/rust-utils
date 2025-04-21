@@ -23,7 +23,7 @@ my_utils = { path = "../my_utils" }
 
 ## Quick Start
 
-1. **Create** `src/required_keys.yaml` in your app to list any extra config sections/keys.
+1. **Create** `src/required_keys.yaml` in your app to list any extra config sections/keys.  
 2. **Edit** your `src/main.rs`:
 
    ```rust
@@ -67,7 +67,7 @@ my_utils = { path = "../my_utils" }
 ### `db_module`
 
 - **`execute(sql: &str, params: Vec<SqlValue>) -> Result<Vec<Vec<SqlValue>>, DbError>`**  
-  Run a `SELECT`‐style query on a background thread; returns all rows.
+  Run a `SELECT`‑style query on a background thread; returns all rows.
 
 - **`execute_non_query(sql: &str, params: Vec<SqlValue>) -> Result<(), DbError>`**  
   Run `INSERT`/`UPDATE`/`DELETE`.
@@ -78,6 +78,8 @@ my_utils = { path = "../my_utils" }
 - **Types**  
   - `SqlValue` (enum covering INTEGER / REAL / TEXT / BLOB / NULL)  
   - `DbError` (wrapper around SQLite errors and channel send/recv errors)
+
+---
 
 ### `log_module`
 
@@ -90,18 +92,24 @@ my_utils = { path = "../my_utils" }
 - **`shutdown_logger()`**  
   Flushes any pending log writes and stops the logging thread (automatically called by `AppGuard`).
 
+---
+
 ### `config_module`
 
 - **`include_app_required_keys!("path/to/your/src/required_keys.yaml")`**  
-  Macro to merge library defaults (`main`, `Pushover`) with your application’s extra sections/keys at compile time.  
+  Macro to merge library defaults (`main->*`, `Pushover->*`) with your application’s extra sections/keys at compile time.  
   Place at the top of your `main.rs`, before any `Config::get()`.
 
 - **`Config::get() -> &Config`**  
   Loads (or first‑run: writes) `config.yaml` next to the exe, validates it against the _fixed_ compile‑time schema, sets the global log level, and returns a singleton.
 
-- **`Config` methods**  
-  - `get_section(name: &str) -> Option<&Mapping>`  
-  - `get_all() -> &Mapping`
+- **Accessors**  
+  - **`get_subsection(section: &str, subsection: &str) -> Option<&BTreeMap<String,String>>`**  
+    Fetch a map of key string → value string for a given subsection.  
+  - **`get_all() -> &BTreeMap<String, BTreeMap<String, BTreeMap<String,String>>>`**  
+    Retrieve the entire nested mapping.
+
+---
 
 ### `push_module`
 
@@ -169,3 +177,4 @@ This guarantees a clean, ordered teardown _before_ Rust destroys statics or kill
 
 5. **Subsequent runs**:  
    `Config::get()` loads & validates your filled‑in `config.yaml`, then your subsystems start using those settings.
+```
