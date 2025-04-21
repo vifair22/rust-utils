@@ -1,7 +1,6 @@
-use once_cell::sync::Lazy;
+use once_cell::sync::{Lazy, OnceCell};
 use serde::Deserialize;
 use serde_yaml;
-use colored::*;
 use std::{fs, process::exit};
 use std::collections::HashSet;
 use indexmap::IndexMap;
@@ -9,76 +8,93 @@ use indexmap::IndexMap;
 use crate::log_module::set_log_level;
 
 /// 1) Library defaults, baked in at compile time:
+///    always include the built-in `required_keys.yaml`.
 pub const DEFAULT_REQUIRED_KEYS_YAML: &str = include_str!("../required_keys.yaml");
 
-/// 2) Optional application extension, baked in via macro (empty if not used):
-pub static EXT_REQUIRED_KEYS_YAML: Lazy<String> = Lazy::new(|| String::new());
+/// 2) Optional application extension, set by `include_app_required_keys!` in the importing crate.
+pub static EXT_REQUIRED_KEYS: OnceCell<String> = OnceCell::new();
+
+/// Public helper in the library to print a fatal error and exit.  
+/// Downstream crates do **not** need to import or know about this; the macro calls it.
+pub fn extension_error_and_exit(msg: &str) -> ! {
+    eprintln!("{}", msg);
+    exit(1);
+}
 
 /// 3) Macro for consuming crate to supply an extension file:
-///
-/// ```rust
-/// use my_utils::include_app_required_keys;
-/// include_app_required_keys!("required_keys.yaml");
-/// ```
+///    **MUST** be invoked inside a function body (e.g. at the top of `main()`).
 #[macro_export]
 macro_rules! include_app_required_keys {
     ($path:literal) => {
-        #[doc(hidden)]
-        static EXT_REQUIRED_KEYS_YAML: $crate::Lazy<String> =
-            $crate::Lazy::new(|| include_str!($path).to_string());
+        let _ = $crate::config_module::EXT_REQUIRED_KEYS
+            .set(include_str!($path).to_string())
+            .unwrap_or_else(|_| {
+                $crate::config_module::extension_error_and_exit(
+                    "Error: include_app_required_keys! called multiple times",
+                )
+            });
     };
 }
 
-/// Schema for required keys: section -> subsection -> list of keys
-#[derive(Debug, Deserialize)]
-pub struct RequiredKeysSchema(
-    /// maps top-level section name to its subsections
-    pub IndexMap<String, IndexMap<String, Vec<String>>>
-);
-
-/// Merge default and extension schemas, panic on collisions
+/// Internal: the merged schema of default + optional extension.
 static REQUIRED_KEYS: Lazy<RequiredKeysSchema> = Lazy::new(|| {
-    // Parse defaults into an insertion-ordered map
+    // 1) parse our built‑in defaults
     let mut defaults: IndexMap<String, IndexMap<String, Vec<String>>> =
         serde_yaml::from_str(DEFAULT_REQUIRED_KEYS_YAML).unwrap_or_else(|e| {
-            eprintln!("{}", format!("Error: invalid default required_keys.yaml: {}", e).red());
-            exit(1);
+            extension_error_and_exit(&format!(
+                "Error: invalid default required_keys.yaml: {}",
+                e
+            ));
         });
-    
-    // Parse extension, if any
-    if !EXT_REQUIRED_KEYS_YAML.trim().is_empty() {
-        let ext: IndexMap<String, IndexMap<String, Vec<String>>> =
-            serde_yaml::from_str(&*EXT_REQUIRED_KEYS_YAML).unwrap_or_else(|e| {
-                eprintln!("{}", format!("Error: invalid extension required_keys.yaml: {}", e).red());
-                exit(1);
-            });
 
-        for (section, ext_submap) in ext {
-            if let Some(def_submap) = defaults.get_mut(&section) {
-                // Section exists: disallow duplicate subsections and keys
-                for (subsec, keys) in ext_submap {
-                    if def_submap.contains_key(&subsec) {
-                        panic!("Extension attempted to override default subsection `{}` in section `{}`", subsec, section);
+    // 2) if the app set EXT_REQUIRED_KEYS, merge it in
+    if let Some(ext_yaml) = EXT_REQUIRED_KEYS.get() {
+        if !ext_yaml.trim().is_empty() {
+            eprintln!("Debug: loaded extension YAML:\n{}", ext_yaml);
+            let ext: IndexMap<String, IndexMap<String, Vec<String>>> =
+                serde_yaml::from_str(ext_yaml).unwrap_or_else(|e| {
+                    extension_error_and_exit(&format!(
+                        "Error: invalid extension required_keys.yaml: {}",
+                        e
+                    ));
+                });
+
+            for (section, ext_submap) in ext {
+                if let Some(def_submap) = defaults.get_mut(&section) {
+                    // existing section: ensure no clashes, then insert
+                    for (subsec, keys) in ext_submap {
+                        if def_submap.contains_key(&subsec) {
+                            panic!(
+                                "Extension attempted to override default subsection `{}` in section `{}`",
+                                subsec, section
+                            );
+                        }
+                        let mut seen = HashSet::new();
+                        for key in &keys {
+                            if !seen.insert(key) {
+                                panic!(
+                                    "Extension attempted duplicate key `{}` in subsection `{}` of section `{}`",
+                                    key, subsec, section
+                                );
+                            }
+                        }
+                        def_submap.insert(subsec, keys);
                     }
-                    let mut seen = HashSet::new();
-                    for key in &keys {
-                        if !seen.insert(key) {
-                            panic!("Extension attempted duplicate key `{}` in subsection `{}` of section `{}`", key, subsec, section);
+                } else {
+                    // new section altogether: validate, then insert
+                    for (subsec, keys) in &ext_submap {
+                        let mut seen = HashSet::new();
+                        for key in keys {
+                            if !seen.insert(key) {
+                                panic!(
+                                    "Extension attempted duplicate key `{}` in subsection `{}` of new section `{}`",
+                                    key, subsec, section
+                                );
+                            }
                         }
                     }
-                    def_submap.insert(subsec, keys);
+                    defaults.insert(section, ext_submap);
                 }
-            } else {
-                // New section: disallow duplicate keys within each subsection
-                for (subsec, keys) in &ext_submap {
-                    let mut seen = HashSet::new();
-                    for key in keys {
-                        if !seen.insert(key) {
-                            panic!("Extension attempted duplicate key `{}` in subsection `{}` of new section `{}`", key, subsec, section);
-                        }
-                    }
-                }
-                defaults.insert(section, ext_submap);
             }
         }
     }
@@ -86,27 +102,35 @@ static REQUIRED_KEYS: Lazy<RequiredKeysSchema> = Lazy::new(|| {
     RequiredKeysSchema(defaults)
 });
 
-/// Schema for application config values: section -> subsection -> key -> value
+/// A simple wrapper for our merged schema.
+#[derive(Debug, Deserialize)]
+pub struct RequiredKeysSchema(
+    /// section -> subsection -> list of keys
+    pub IndexMap<String, IndexMap<String, Vec<String>>>
+);
+
+/// The runtime-loaded config values.
 #[derive(Debug, Deserialize)]
 pub struct AppConfig(
     pub IndexMap<String, IndexMap<String, IndexMap<String, String>>>
 );
 
-/// Load (or write a blank) `config.yaml` beside the running exe, then parse it.
+/// 1) If missing, write a blank template, dump it to console, then exit.
+/// 2) Otherwise read, parse & return it.
 fn load_config() -> AppConfig {
     let mut path = std::env::current_exe().unwrap_or_else(|e| {
-        eprintln!("{}", format!("Error: cannot find exe path: {}", e).red());
-        exit(1);
+        extension_error_and_exit(&format!("Error: cannot find exe path: {}", e));
     });
     path.pop();
     path.push("config.yaml");
 
     if !path.exists() {
-        let mut template: IndexMap<String, IndexMap<String, IndexMap<String, String>>> = IndexMap::new();
+        // build the blank template
+        let mut template = IndexMap::new();
         for (section, subs) in &REQUIRED_KEYS.0 {
-            let mut sub_map: IndexMap<String, IndexMap<String, String>> = IndexMap::new();
+            let mut sub_map = IndexMap::new();
             for (subsec, keys) in subs {
-                let mut key_map: IndexMap<String, String> = IndexMap::new();
+                let mut key_map = IndexMap::new();
                 for key in keys {
                     key_map.insert(key.clone(), String::new());
                 }
@@ -114,76 +138,67 @@ fn load_config() -> AppConfig {
             }
             template.insert(section.clone(), sub_map);
         }
+
+        // serialize & write
         let yaml = serde_yaml::to_string(&template).unwrap_or_else(|e| {
-            eprintln!("{}", format!("Error: cannot serialize blank config: {}", e).red());
-            exit(1);
+            extension_error_and_exit(&format!("Error: cannot serialize blank config: {}", e));
         });
-        fs::write(&path, yaml).unwrap_or_else(|e| {
-            eprintln!("{}", format!("Error: cannot write '{}': {}", path.display(), e).red());
-            exit(1);
+        fs::write(&path, &yaml).unwrap_or_else(|e| {
+            extension_error_and_exit(&format!("Error: cannot write '{}': {}", path.display(), e));
         });
+
+        // dump to console and exit
         eprintln!(
-            "{}",
-            format!(
-                "No config.yaml found—wrote a template to '{}'—please fill it in and restart.",
-                path.display()
-            )
-            .yellow()
+            "No config.yaml found—wrote a template to '{}'—please fill it in and restart.",
+            path.display()
         );
+        eprintln!("\nExpected schema:");
+        println!("{}", yaml);
         exit(1);
     }
 
+    // otherwise read & parse
     let contents = fs::read_to_string(&path).unwrap_or_else(|e| {
-        eprintln!("{}", format!("Error: cannot read '{}': {}", path.display(), e).red());
-        exit(1);
+        extension_error_and_exit(&format!("Error: cannot read '{}': {}", path.display(), e));
     });
     let cfg: AppConfig = serde_yaml::from_str(&contents).unwrap_or_else(|e| {
-        eprintln!("{}", format!("Error: cannot parse YAML '{}': {}", path.display(), e).red());
-        exit(1);
+        extension_error_and_exit(&format!("Error: cannot parse YAML '{}': {}", path.display(), e));
     });
     cfg
 }
 
-/// Verify every required section/subsection/key is present, or exit.
+/// Ensure every required key exists and is non-empty.
 fn validate_config(cfg: &AppConfig) {
     for (section, subs) in &REQUIRED_KEYS.0 {
         let sec_map = cfg.0.get(section).unwrap_or_else(|| {
-            eprintln!("{}", format!("Error: missing '{}' section", section).red());
-            exit(1);
+            extension_error_and_exit(&format!("Error: missing '{}' section", section));
         });
-
         for (subsec, keys) in subs {
             let sub_map = sec_map.get(subsec).unwrap_or_else(|| {
-                eprintln!("{}", format!(
+                extension_error_and_exit(&format!(
                     "Error: missing '{}' subsection in '{}' section",
                     subsec, section
-                ).red());
-                exit(1);
+                ));
             });
-
             for key in keys {
-                // 1) ensure the key is present
                 let val = sub_map.get(key).unwrap_or_else(|| {
-                    eprintln!(
-                        "{}",
-                        format!("Error: missing key '{}' under '{} -> {}'", key, section, subsec).red()
-                    );
-                    exit(1);
+                    extension_error_and_exit(&format!(
+                        "Error: missing key '{}' under '{} -> {}'",
+                        key, section, subsec
+                    ));
                 });
-                // 2) ensure the value is not empty
                 if val.trim().is_empty() {
-                    eprintln!(
-                        "{}",
-                        format!("Error: value for key '{}' under '{} -> {}' is empty", key, section, subsec).red()
-                    );
-                    exit(1);
+                    extension_error_and_exit(&format!(
+                        "Error: value for key '{}' under '{} -> {}' is empty",
+                        key, section, subsec
+                    ));
                 }
             }
         }
     }
 }
 
-/// The global `Config` singleton.
+/// Global `Config` singleton.
 pub struct Config {
     inner: AppConfig,
 }
@@ -204,16 +219,25 @@ impl Config {
         Config { inner: mapping }
     }
 
+    /// Returns the singleton
     pub fn get() -> &'static Self {
         static INSTANCE: Lazy<Config> = Lazy::new(Config::new);
         &INSTANCE
     }
 
-    pub fn get_all(&self) -> &IndexMap<String, IndexMap<String, IndexMap<String, String>>> {
+    /// Full map
+    pub fn get_all(
+        &self,
+    ) -> &IndexMap<String, IndexMap<String, IndexMap<String, String>>> {
         &self.inner.0
     }
 
-    pub fn get_subsection(&self, section: &str, subsection: &str) -> Option<&IndexMap<String, String>> {
+    /// Single subsection
+    pub fn get_subsection(
+        &self,
+        section: &str,
+        subsection: &str,
+    ) -> Option<&IndexMap<String, String>> {
         self.inner.0.get(section)?.get(subsection)
     }
 }
