@@ -116,6 +116,32 @@ my_utils = { path = "../my_utils" }
 - **`push(title: &str, message: &str)`**  
   Convenience wrapper around a builder. Queues a message (splitting it if >1024 chars) into the `push` table for the background worker.
 
+- **`PushBuilder::new(title: &str, message: &str)`**
+  A builder for fully customizing Pushover notifications before sending. Methods:
+
+  - `new<T, M>(title: T, message: M) -> PushBuilder`\
+    Creates a new builder, seeding `token` and `user` from the `Pushover->Pushover` config subsection; `timestamp` default is now.
+  - `.ttl(ttl: i64) -> Self`\
+    Override time‑to‑live in seconds. Default: 86 400.
+  - `.timestamp(ts: i64) -> Self`\
+    Override the UNIX timestamp for the notification. Default: current UTC time.
+  - `.token(tok: impl Into<String>) -> Self`\
+    Override the API token.
+  - `.user(usr: impl Into<String>) -> Self`\
+    Override the user key.
+  - `.send()`\
+    Finalize and enqueue (with splitting if necessary) into the `push` table. Automatically starts the push worker if not already running.
+
+  **Example:**
+
+  ```rust
+  PushBuilder::new("Alert", "This is a very important message")
+      .ttl(3600)
+      .token("custom_api_token")
+      .user("custom_user_key")
+      .send();
+  ```
+
 - **`shutdown_push_worker()`**  
   Stops the push worker thread, ensuring all queued notifications have been sent or marked failed (automatically called by `AppGuard`).
 
@@ -167,6 +193,13 @@ This guarantees a clean, ordered teardown _before_ Rust destroys statics or kill
    Redis:
      - url
      - db
+
+   OpenAI:
+      auth:
+        - token
+        - key
+      prompt:
+        - sys_prompt
    ```
 
 3. **Compile time merge**:  
