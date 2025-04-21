@@ -177,4 +177,3 @@ This guarantees a clean, ordered teardown _before_ Rust destroys statics or kill
 
 5. **Subsequent runs**:  
    `Config::get()` loads & validates your filled‑in `config.yaml`, then your subsystems start using those settings.
-```
