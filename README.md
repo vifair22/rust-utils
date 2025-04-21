@@ -97,17 +97,20 @@ my_utils = { path = "../my_utils" }
 ### `config_module`
 
 - **`include_app_required_keys!("path/to/your/src/required_keys.yaml")`**  
-  Macro to merge library defaults (`main->*`, `Pushover->*`) with your application’s extra sections/keys at compile time.  
-  Place at the top of your `main.rs`, before any `Config::get()`.
+  Macro to merge library defaults (from `required_keys.yaml`) with your application’s extra sections/keys at compile time.  
+  Place this at the top of your `main.rs` (before any `Config::get()`).
 
 - **`Config::get() -> &Config`**  
-  Loads (or first‑run: writes) `config.yaml` next to the exe, validates it against the _fixed_ compile‑time schema, sets the global log level, and returns a singleton.
+  - On first call, writes a blank `config.yaml` (with all required keys) next to the executable, then exits with a “please fill in” prompt.  
+  - On subsequent calls, reads & parses `config.yaml` and **validates** that every required key is present **and non‑empty**, or else exits with an error.  
+  - Also reads `main->logging->log_level` and calls `set_log_level(...)`, fatally exiting if the value isn’t one of `debug|info|warning|error`.  
+  - Returns a singleton `&Config` for the life of your program.
 
 - **Accessors**  
-  - **`get_subsection(section: &str, subsection: &str) -> Option<&BTreeMap<String,String>>`**  
-    Fetch a map of key string → value string for a given subsection.  
-  - **`get_all() -> &BTreeMap<String, BTreeMap<String, BTreeMap<String,String>>>`**  
-    Retrieve the entire nested mapping.
+  - **`get_subsection(section: &str, subsection: &str) -> Option<&IndexMap<String,String>>`**  
+    Fetch the key→value map for one subsection.  
+  - **`get_all() -> &IndexMap<String, IndexMap<String, IndexMap<String,String>>>`**  
+    Retrieve the entire nested schema→subsection→(key→value) mapping.
 
 ---
 
@@ -174,25 +177,20 @@ This guarantees a clean, ordered teardown _before_ Rust destroys statics or kill
 1. **Library defaults** are defined in `my_utils/required_keys.yaml`:
 
    ```yaml
-   main:
-     - log_level
-     - db_name
-
-   Pushover:
-     - token
-     - user
+  main:
+    logging:
+      - log_level
+    database:
+      - db_name
+  Pushover:
+    notifications:
+      - token
+      - user
    ```
 
 2. **App‑specific additions** go in your own `src/required_keys.yaml`:
 
    ```yaml
-   Slack:
-     - webhook_url
-     - channel
-
-   Redis:
-     - url
-     - db
 
    OpenAI:
       auth:
