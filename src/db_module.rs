@@ -171,6 +171,7 @@ impl DbManager {
         let _ = self.tx.send(Message::Shutdown);
         if let Some(handle) = self.handle.lock().unwrap().take() {
             let _ = handle.join();
+            println!("DB worker exited")
         }
     }
 }

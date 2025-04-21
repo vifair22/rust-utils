@@ -56,11 +56,13 @@ impl PushWorker {
         // Load and validate Pushover config
         let cfg = Config::get();
         let po = cfg
-            .get_subsection("Pushover", "Pushover")
-            .expect("Missing 'Pushover->Pushover' subsection in config");
+            .get_subsection("Pushover", "notifications")
+            .expect("Missing 'Pushover->notifications' subsection in config");
         // Validate required keys
-        let _ = po.get("token").expect("Missing `token` in Pushover config");
-        let _ = po.get("user").expect("Missing `user` in Pushover config");
+        po.get("token")
+            .expect("Missing `token` in Pushover->notifications");
+        po.get("user")
+            .expect("Missing `user` in Pushover->notifications");
 
         // Ensure table
         let _ = execute_non_query(
@@ -148,8 +150,6 @@ impl PushWorker {
 
             thread::sleep(interval);
         }
-
-        console_print("Push worker loop exiting.", "debug");
     }
 }
 
@@ -241,16 +241,16 @@ impl PushBuilder {
     {
         let cfg = Config::get();
         let po = cfg
-            .get_subsection("Pushover", "Pushover")
-            .expect("Missing 'Pushover->Pushover' subsection in config");
+            .get_subsection("Pushover", "notifications")
+            .expect("Missing 'Pushover->notifications' subsection in config");
         let default_token = po
             .get("token")
             .cloned()
-            .expect("Missing `token` in Pushover config");
+            .expect("Missing `token` in Pushover->notifications");
         let default_user = po
             .get("user")
             .cloned()
-            .expect("Missing `user` in Pushover config");
+            .expect("Missing `user` in Pushover->notifications");
 
         PushBuilder {
             title: title.into(),
@@ -333,4 +333,6 @@ pub fn shutdown_push_worker() {
 /// Force the push subsystem up (create table, spawn worker, scheduler)
 pub fn initialize() {
     Lazy::force(&PUSH_WORKER);
+    console_print("Push worker initialized",  "debug");
+
 }

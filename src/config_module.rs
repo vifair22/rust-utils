@@ -3,19 +3,18 @@ use serde::Deserialize;
 use serde_yaml;
 use colored::*;
 use std::{fs, process::exit};
-use std::collections::BTreeMap;
+use std::collections::HashSet;
+use indexmap::IndexMap;
 
 use crate::log_module::set_log_level;
 
 /// 1) Library defaults, baked in at compile time:
 pub const DEFAULT_REQUIRED_KEYS_YAML: &str = include_str!("../required_keys.yaml");
 
-/// 2) The *merged* YAML (default + app override), initialized by the macro below.
-///    If the macro isn’t invoked, we fall back to `DEFAULT_REQUIRED_KEYS_YAML` verbatim.
-static MERGED_REQUIRED_KEYS_YAML: Lazy<String> =
-    Lazy::new(|| DEFAULT_REQUIRED_KEYS_YAML.to_string());
+/// 2) Optional application extension, baked in via macro (empty if not used):
+pub static EXT_REQUIRED_KEYS_YAML: Lazy<String> = Lazy::new(|| String::new());
 
-/// 3) Macro for the *consuming* crate to invoke *in its own code* (e.g. at top of `main.rs`):
+/// 3) Macro for consuming crate to supply an extension file:
 ///
 /// ```rust
 /// use my_utils::include_app_required_keys;
@@ -25,13 +24,8 @@ static MERGED_REQUIRED_KEYS_YAML: Lazy<String> =
 macro_rules! include_app_required_keys {
     ($path:literal) => {
         #[doc(hidden)]
-        static MERGED_REQUIRED_KEYS_YAML: $crate::Lazy<String> =
-            $crate::Lazy::new(|| {
-                let mut s = String::from($crate::config_module::DEFAULT_REQUIRED_KEYS_YAML);
-                s.push('\n');
-                s.push_str(include_str!($path));
-                s
-            });
+        static EXT_REQUIRED_KEYS_YAML: $crate::Lazy<String> =
+            $crate::Lazy::new(|| include_str!($path).to_string());
     };
 }
 
@@ -39,29 +33,67 @@ macro_rules! include_app_required_keys {
 #[derive(Debug, Deserialize)]
 pub struct RequiredKeysSchema(
     /// maps top-level section name to its subsections
-    pub BTreeMap<String, BTreeMap<String, Vec<String>>>
+    pub IndexMap<String, IndexMap<String, Vec<String>>>
 );
 
+/// Merge default and extension schemas, panic on collisions
 static REQUIRED_KEYS: Lazy<RequiredKeysSchema> = Lazy::new(|| {
-    serde_yaml::from_str(&MERGED_REQUIRED_KEYS_YAML)
-        .unwrap_or_else(|e| {
-            eprintln!(
-                "{}",
-                format!("Error: invalid required‑keys YAML: {}", e).red()
-            );
+    // Parse defaults into an insertion-ordered map
+    let mut defaults: IndexMap<String, IndexMap<String, Vec<String>>> =
+        serde_yaml::from_str(DEFAULT_REQUIRED_KEYS_YAML).unwrap_or_else(|e| {
+            eprintln!("{}", format!("Error: invalid default required_keys.yaml: {}", e).red());
             exit(1);
-        })
+        });
+    
+    // Parse extension, if any
+    if !EXT_REQUIRED_KEYS_YAML.trim().is_empty() {
+        let ext: IndexMap<String, IndexMap<String, Vec<String>>> =
+            serde_yaml::from_str(&*EXT_REQUIRED_KEYS_YAML).unwrap_or_else(|e| {
+                eprintln!("{}", format!("Error: invalid extension required_keys.yaml: {}", e).red());
+                exit(1);
+            });
+
+        for (section, ext_submap) in ext {
+            if let Some(def_submap) = defaults.get_mut(&section) {
+                // Section exists: disallow duplicate subsections and keys
+                for (subsec, keys) in ext_submap {
+                    if def_submap.contains_key(&subsec) {
+                        panic!("Extension attempted to override default subsection `{}` in section `{}`", subsec, section);
+                    }
+                    let mut seen = HashSet::new();
+                    for key in &keys {
+                        if !seen.insert(key) {
+                            panic!("Extension attempted duplicate key `{}` in subsection `{}` of section `{}`", key, subsec, section);
+                        }
+                    }
+                    def_submap.insert(subsec, keys);
+                }
+            } else {
+                // New section: disallow duplicate keys within each subsection
+                for (subsec, keys) in &ext_submap {
+                    let mut seen = HashSet::new();
+                    for key in keys {
+                        if !seen.insert(key) {
+                            panic!("Extension attempted duplicate key `{}` in subsection `{}` of new section `{}`", key, subsec, section);
+                        }
+                    }
+                }
+                defaults.insert(section, ext_submap);
+            }
+        }
+    }
+
+    RequiredKeysSchema(defaults)
 });
 
 /// Schema for application config values: section -> subsection -> key -> value
 #[derive(Debug, Deserialize)]
 pub struct AppConfig(
-    pub BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>
+    pub IndexMap<String, IndexMap<String, IndexMap<String, String>>>
 );
 
 /// Load (or write a blank) `config.yaml` beside the running exe, then parse it.
 fn load_config() -> AppConfig {
-    // locate config.yaml next to exe…
     let mut path = std::env::current_exe().unwrap_or_else(|e| {
         eprintln!("{}", format!("Error: cannot find exe path: {}", e).red());
         exit(1);
@@ -69,13 +101,12 @@ fn load_config() -> AppConfig {
     path.pop();
     path.push("config.yaml");
 
-    // if missing, generate a template and exit
     if !path.exists() {
-        let mut template = BTreeMap::new();
+        let mut template: IndexMap<String, IndexMap<String, IndexMap<String, String>>> = IndexMap::new();
         for (section, subs) in &REQUIRED_KEYS.0 {
-            let mut sub_map = BTreeMap::new();
+            let mut sub_map: IndexMap<String, IndexMap<String, String>> = IndexMap::new();
             for (subsec, keys) in subs {
-                let mut key_map = BTreeMap::new();
+                let mut key_map: IndexMap<String, String> = IndexMap::new();
                 for key in keys {
                     key_map.insert(key.clone(), String::new());
                 }
@@ -102,7 +133,6 @@ fn load_config() -> AppConfig {
         exit(1);
     }
 
-    // read & parse existing
     let contents = fs::read_to_string(&path).unwrap_or_else(|e| {
         eprintln!("{}", format!("Error: cannot read '{}': {}", path.display(), e).red());
         exit(1);
@@ -121,16 +151,30 @@ fn validate_config(cfg: &AppConfig) {
             eprintln!("{}", format!("Error: missing '{}' section", section).red());
             exit(1);
         });
+
         for (subsec, keys) in subs {
             let sub_map = sec_map.get(subsec).unwrap_or_else(|| {
-                eprintln!("{}", format!("Error: missing '{}' subsection in '{}' section", subsec, section).red());
+                eprintln!("{}", format!(
+                    "Error: missing '{}' subsection in '{}' section",
+                    subsec, section
+                ).red());
                 exit(1);
             });
+
             for key in keys {
-                if !sub_map.contains_key(key) {
+                // 1) ensure the key is present
+                let val = sub_map.get(key).unwrap_or_else(|| {
                     eprintln!(
                         "{}",
                         format!("Error: missing key '{}' under '{} -> {}'", key, section, subsec).red()
+                    );
+                    exit(1);
+                });
+                // 2) ensure the value is not empty
+                if val.trim().is_empty() {
+                    eprintln!(
+                        "{}",
+                        format!("Error: value for key '{}' under '{} -> {}' is empty", key, section, subsec).red()
                     );
                     exit(1);
                 }
@@ -149,7 +193,6 @@ impl Config {
         let mapping = load_config();
         validate_config(&mapping);
 
-        // set global log level from main.log_level (if present)
         if let Some(main_sec) = mapping.0.get("main") {
             if let Some(logging_sec) = main_sec.get("logging") {
                 if let Some(level) = logging_sec.get("log_level") {
@@ -161,19 +204,16 @@ impl Config {
         Config { inner: mapping }
     }
 
-    /// Get the singleton (initializes once).
     pub fn get() -> &'static Self {
         static INSTANCE: Lazy<Config> = Lazy::new(Config::new);
         &INSTANCE
     }
 
-    /// Return the raw AppConfig mapping.
-    pub fn get_all(&self) -> &BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>> {
+    pub fn get_all(&self) -> &IndexMap<String, IndexMap<String, IndexMap<String, String>>> {
         &self.inner.0
     }
 
-    /// Get a subsection map.
-    pub fn get_subsection(&self, section: &str, subsection: &str) -> Option<&BTreeMap<String, String>> {
+    pub fn get_subsection(&self, section: &str, subsection: &str) -> Option<&IndexMap<String, String>> {
         self.inner.0.get(section)?.get(subsection)
     }
 }

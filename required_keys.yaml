@@ -1,7 +1,9 @@
 main:
-  - log_level
-  - db_name
-
+  logging:
+    - log_level
+  database:
+    - db_name
 Pushover:
-  - token
-  - user
+  notifications:
+    - token
+    - user

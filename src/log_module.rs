@@ -4,12 +4,9 @@ use chrono::{Local, Datelike, Timelike, Duration as ChronoDuration};
 use colored::*;
 use once_cell::sync::Lazy;
 use std::{
-    sync::{
-        mpsc::{self, Receiver, Sender},
-        RwLock, Mutex,
-    },
-    thread::{self, JoinHandle},
-    time::Duration as StdDuration,
+    process::exit, sync::{
+        mpsc::{self, Receiver, Sender}, Mutex, RwLock
+    }, thread::{self, JoinHandle}, time::Duration as StdDuration
 };
 use ctor::ctor;
 use libc;
@@ -55,9 +52,24 @@ static CURRENT_LOG_LEVEL: Lazy<RwLock<LogLevel>> =
 
 /// Change the log level at runtime.
 pub fn set_log_level(level: &str) {
-    let lvl = LogLevel::from_str(level);
-    *CURRENT_LOG_LEVEL.write().unwrap() = lvl;
+    // force lowercase compare
+    match level.to_lowercase().as_str() {
+        "debug"   => *CURRENT_LOG_LEVEL.write().unwrap() = LogLevel::Debug,
+        "info"    => *CURRENT_LOG_LEVEL.write().unwrap() = LogLevel::Info,
+        "warning" => *CURRENT_LOG_LEVEL.write().unwrap() = LogLevel::Warning,
+        "error"   => *CURRENT_LOG_LEVEL.write().unwrap() = LogLevel::Error,
+        other     => {
+            // fatal if config gave us something unrecognized
+            eprintln!(
+                "{}",
+                format!("Fatal: invalid log_level '{}' in config.yaml; must be one of debug|info|warning|error", other)
+                    .red()
+            );
+            exit(1);
+        }
+    }
 }
+
 fn current_log_level() -> LogLevel {
     *CURRENT_LOG_LEVEL.read().unwrap()
 }
@@ -194,6 +206,17 @@ pub fn shutdown_logger() {
     if let Some(h) = LOGGER.handle.lock().unwrap().take() {
         let _ = h.join();
     }
+    // we've torn down the DB thread, so just print directly
+    if LogLevel::Debug >= current_log_level() {
+        let now = Local::now();
+        let ts = format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
+            now.year(), now.month(), now.day(),
+            now.hour(), now.minute(), now.second(),
+            now.timestamp_subsec_millis()
+        );
+        println!("{} [{}] {}", ts.blue().bold(), "debug", "Logger shutdown complete");
+    }
 }
 
 // Automatically call shutdown_logger() at normal process exit.
@@ -208,4 +231,5 @@ fn register_exit_handler() {
 /// Force the logger to start (create table, spawn worker, scheduler)
 pub fn initialize() {
     Lazy::force(&LOGGER);
+    console_print("Logger worker initialized",  "debug");
 }
