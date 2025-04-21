@@ -117,6 +117,7 @@ my_utils = { path = "../my_utils" }
   Convenience wrapper around a builder. Queues a message (splitting it if >1024 chars) into the `push` table for the background worker.
 
 - **`PushBuilder::new(title: &str, message: &str)`** 
+
   A builder for fully customizing Pushover notifications before sending. Methods:
 
   - `new<T, M>(title: T, message: M) -> PushBuilder`\
