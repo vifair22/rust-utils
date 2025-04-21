@@ -1,6 +1,7 @@
 use once_cell::sync::{Lazy, OnceCell};
 use serde::Deserialize;
 use serde_yaml;
+use colored::Colorize;
 use std::{fs, process::exit};
 use std::collections::HashSet;
 use indexmap::IndexMap;
@@ -14,10 +15,10 @@ pub const DEFAULT_REQUIRED_KEYS_YAML: &str = include_str!("../required_keys.yaml
 /// 2) Optional application extension, set by `include_app_required_keys!` in the importing crate.
 pub static EXT_REQUIRED_KEYS: OnceCell<String> = OnceCell::new();
 
-/// Public helper in the library to print a fatal error and exit.  
+/// Public helper in the library to print a fatal error (in red) and exit.
 /// Downstream crates do **not** need to import or know about this; the macro calls it.
 pub fn extension_error_and_exit(msg: &str) -> ! {
-    eprintln!("{}", msg);
+    eprintln!("{}", msg.red());
     exit(1);
 }
 
@@ -50,7 +51,6 @@ static REQUIRED_KEYS: Lazy<RequiredKeysSchema> = Lazy::new(|| {
     // 2) if the app set EXT_REQUIRED_KEYS, merge it in
     if let Some(ext_yaml) = EXT_REQUIRED_KEYS.get() {
         if !ext_yaml.trim().is_empty() {
-            eprintln!("Debug: loaded extension YAML:\n{}", ext_yaml);
             let ext: IndexMap<String, IndexMap<String, Vec<String>>> =
                 serde_yaml::from_str(ext_yaml).unwrap_or_else(|e| {
                     extension_error_and_exit(&format!(
@@ -115,7 +115,7 @@ pub struct AppConfig(
     pub IndexMap<String, IndexMap<String, IndexMap<String, String>>>
 );
 
-/// 1) If missing, write a blank template, dump it to console, then exit.
+/// 1) If missing, write a blank template, dump it to console (with color), then exit.
 /// 2) Otherwise read, parse & return it.
 fn load_config() -> AppConfig {
     let mut path = std::env::current_exe().unwrap_or_else(|e| {
@@ -147,12 +147,16 @@ fn load_config() -> AppConfig {
             extension_error_and_exit(&format!("Error: cannot write '{}': {}", path.display(), e));
         });
 
-        // dump to console and exit
+        // colored console dump
         eprintln!(
-            "No config.yaml found—wrote a template to '{}'—please fill it in and restart.",
-            path.display()
+            "{}",
+            format!(
+                "No config.yaml found—wrote a template to '{}'—please fill it in and restart.",
+                path.display()
+            )
+            .yellow()
         );
-        eprintln!("\nExpected schema:");
+        eprintln!("{}", "Expected schema:".blue().bold());
         println!("{}", yaml);
         exit(1);
     }
