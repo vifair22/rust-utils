@@ -1,5 +1,3 @@
-// src/db_module.rs
-
 use once_cell::sync::Lazy;
 use rusqlite::{Connection, OpenFlags, types::Value as SqliteValue, ToSql};
 use std::{
@@ -195,19 +193,17 @@ fn worker_loop(db_path: PathBuf, rx: Receiver<Message>) {
     // connection drops here
 }
 
-/// Read `main.db_name` from the config and construct our singleton.
+/// Read `db_name` from the `main->database` subsection and construct our singleton.
 static DB_MANAGER: Lazy<DbManager> = Lazy::new(|| {
-    // Load and validate config
-    let cfg      = Config::get();
-    let main_sec = cfg
-        .get_section("main")
-        .expect("Missing [main] section in config");
-    let db_name  = main_sec
+    let cfg = Config::get();
+    let main_db = cfg
+        .get_subsection("main", "database")
+        .expect("Missing 'database' subsection in 'main' section");
+    let db_name = main_db
         .get("db_name")
-        .and_then(|v| v.as_str())
-        .expect("Missing `db_name` in [main] section");
+        .expect("Missing `db_name` in 'main->database'")
+        .to_string();
 
-    // Build a path alongside the running exe
     let mut path = std::env::current_exe().unwrap();
     path.pop();
     path.push(db_name);

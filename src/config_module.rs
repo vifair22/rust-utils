@@ -1,9 +1,9 @@
-// src/config_module.rs
-
 use once_cell::sync::Lazy;
-use serde_yaml::{Mapping, Value, to_string};
+use serde::Deserialize;
+use serde_yaml;
 use colored::*;
 use std::{fs, process::exit};
+use std::collections::BTreeMap;
 
 use crate::log_module::set_log_level;
 
@@ -24,7 +24,6 @@ static MERGED_REQUIRED_KEYS_YAML: Lazy<String> =
 #[macro_export]
 macro_rules! include_app_required_keys {
     ($path:literal) => {
-        // Re‑define the same static, merging library defaults + app file:
         #[doc(hidden)]
         static MERGED_REQUIRED_KEYS_YAML: $crate::Lazy<String> =
             $crate::Lazy::new(|| {
@@ -36,36 +35,32 @@ macro_rules! include_app_required_keys {
     };
 }
 
-/// 4) Parse the merged YAML into a Vec<(section, Vec<key>)>
-static REQUIRED_KEYS: Lazy<Vec<(String, Vec<String>)>> = Lazy::new(|| {
-    let doc: Value = serde_yaml::from_str(&MERGED_REQUIRED_KEYS_YAML)
-        .unwrap_or_else(|e| {
-            eprintln!("{}", format!("Error: invalid merged required‑keys YAML: {}", e).red());
-            exit(1);
-        });
-    let map = doc.as_mapping().unwrap_or_else(|| {
-        eprintln!("{}", "Error: required_keys must be a YAML mapping".red());
-        exit(1);
-    });
+/// Schema for required keys: section -> subsection -> list of keys
+#[derive(Debug, Deserialize)]
+pub struct RequiredKeysSchema(
+    /// maps top-level section name to its subsections
+    pub BTreeMap<String, BTreeMap<String, Vec<String>>>
+);
 
-    map.iter()
-        .map(|(sec, keys)| {
-            let section = sec.as_str().unwrap().to_string();
-            let seq = keys.as_sequence().unwrap_or_else(|| {
-                eprintln!(
-                    "{}",
-                    format!("Error: '{}' must map to a YAML sequence", section).red()
-                );
-                exit(1);
-            });
-            let key_list = seq.iter().map(|v| v.as_str().unwrap().to_string()).collect();
-            (section, key_list)
+static REQUIRED_KEYS: Lazy<RequiredKeysSchema> = Lazy::new(|| {
+    serde_yaml::from_str(&MERGED_REQUIRED_KEYS_YAML)
+        .unwrap_or_else(|e| {
+            eprintln!(
+                "{}",
+                format!("Error: invalid required‑keys YAML: {}", e).red()
+            );
+            exit(1);
         })
-        .collect()
 });
 
+/// Schema for application config values: section -> subsection -> key -> value
+#[derive(Debug, Deserialize)]
+pub struct AppConfig(
+    pub BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>
+);
+
 /// Load (or write a blank) `config.yaml` beside the running exe, then parse it.
-fn load_config() -> Mapping {
+fn load_config() -> AppConfig {
     // locate config.yaml next to exe…
     let mut path = std::env::current_exe().unwrap_or_else(|e| {
         eprintln!("{}", format!("Error: cannot find exe path: {}", e).red());
@@ -74,17 +69,21 @@ fn load_config() -> Mapping {
     path.pop();
     path.push("config.yaml");
 
-    // if missing, write out a blank template from our fixed schema and exit
+    // if missing, generate a template and exit
     if !path.exists() {
-        let mut default_map = Mapping::new();
-        for (section, keys) in REQUIRED_KEYS.iter() {
-            let mut section_map = Mapping::new();
-            for key in keys {
-                section_map.insert(Value::String(key.clone()), Value::String(String::new()));
+        let mut template = BTreeMap::new();
+        for (section, subs) in &REQUIRED_KEYS.0 {
+            let mut sub_map = BTreeMap::new();
+            for (subsec, keys) in subs {
+                let mut key_map = BTreeMap::new();
+                for key in keys {
+                    key_map.insert(key.clone(), String::new());
+                }
+                sub_map.insert(subsec.clone(), key_map);
             }
-            default_map.insert(Value::String(section.clone()), Value::Mapping(section_map));
+            template.insert(section.clone(), sub_map);
         }
-        let yaml = to_string(&Value::Mapping(default_map)).unwrap_or_else(|e| {
+        let yaml = serde_yaml::to_string(&template).unwrap_or_else(|e| {
             eprintln!("{}", format!("Error: cannot serialize blank config: {}", e).red());
             exit(1);
         });
@@ -108,33 +107,33 @@ fn load_config() -> Mapping {
         eprintln!("{}", format!("Error: cannot read '{}': {}", path.display(), e).red());
         exit(1);
     });
-    let doc: Value = serde_yaml::from_str(&contents).unwrap_or_else(|e| {
+    let cfg: AppConfig = serde_yaml::from_str(&contents).unwrap_or_else(|e| {
         eprintln!("{}", format!("Error: cannot parse YAML '{}': {}", path.display(), e).red());
         exit(1);
     });
-    doc.as_mapping().cloned().unwrap_or_else(|| {
-        eprintln!("{}", format!("Error: top‑level of '{}' not a mapping", path.display()).red());
-        exit(1);
-    })
+    cfg
 }
 
-/// Verify every section/key from our *fixed* schema is present, or exit.
-fn validate_config(cfg: &Mapping) {
-    for (section, keys) in REQUIRED_KEYS.iter() {
-        let sec_map = cfg
-            .get(&Value::String(section.clone()))
-            .and_then(Value::as_mapping)
-            .unwrap_or_else(|| {
-                eprintln!("{}", format!("Error: missing '{}' section", section).red());
+/// Verify every required section/subsection/key is present, or exit.
+fn validate_config(cfg: &AppConfig) {
+    for (section, subs) in &REQUIRED_KEYS.0 {
+        let sec_map = cfg.0.get(section).unwrap_or_else(|| {
+            eprintln!("{}", format!("Error: missing '{}' section", section).red());
+            exit(1);
+        });
+        for (subsec, keys) in subs {
+            let sub_map = sec_map.get(subsec).unwrap_or_else(|| {
+                eprintln!("{}", format!("Error: missing '{}' subsection in '{}' section", subsec, section).red());
                 exit(1);
             });
-        for key in keys {
-            if !sec_map.contains_key(&Value::String(key.clone())) {
-                eprintln!(
-                    "{}",
-                    format!("Error: missing key '{}' in '{}' section", key, section).red()
-                );
-                exit(1);
+            for key in keys {
+                if !sub_map.contains_key(key) {
+                    eprintln!(
+                        "{}",
+                        format!("Error: missing key '{}' under '{} -> {}'", key, section, subsec).red()
+                    );
+                    exit(1);
+                }
             }
         }
     }
@@ -142,7 +141,7 @@ fn validate_config(cfg: &Mapping) {
 
 /// The global `Config` singleton.
 pub struct Config {
-    inner: Mapping,
+    inner: AppConfig,
 }
 
 impl Config {
@@ -150,11 +149,12 @@ impl Config {
         let mapping = load_config();
         validate_config(&mapping);
 
-        // set global log level from main.log_level
-        if let Some(Value::Mapping(main_map)) = mapping.get(&Value::String("main".into())) {
-            if let Some(Value::String(level)) = main_map.get(&Value::String("log_level".into()))
-            {
-                set_log_level(level);
+        // set global log level from main.log_level (if present)
+        if let Some(main_sec) = mapping.0.get("main") {
+            if let Some(logging_sec) = main_sec.get("logging") {
+                if let Some(level) = logging_sec.get("log_level") {
+                    set_log_level(level);
+                }
             }
         }
 
@@ -167,15 +167,13 @@ impl Config {
         &INSTANCE
     }
 
-    /// Return a section as a `Mapping`.
-    pub fn get_section(&self, section: &str) -> Option<&Mapping> {
-        self.inner
-            .get(&Value::String(section.to_string()))
-            .and_then(Value::as_mapping)
+    /// Return the raw AppConfig mapping.
+    pub fn get_all(&self) -> &BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>> {
+        &self.inner.0
     }
 
-    /// Return the entire raw mapping.
-    pub fn get_all(&self) -> &Mapping {
-        &self.inner
+    /// Get a subsection map.
+    pub fn get_subsection(&self, section: &str, subsection: &str) -> Option<&BTreeMap<String, String>> {
+        self.inner.0.get(section)?.get(subsection)
     }
 }

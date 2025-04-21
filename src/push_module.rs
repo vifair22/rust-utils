@@ -1,5 +1,3 @@
-// src/push_module.rs
-
 use once_cell::sync::Lazy;
 use reqwest::blocking::Client;
 use reqwest::Error as ReqwestError;
@@ -45,7 +43,7 @@ enum Message {
     Shutdown,
 }
 
-/// Manages the background push‐worker.
+/// Manages the background push‑worker.
 struct PushWorker {
     tx:     Sender<Message>,
     stop:   Arc<AtomicBool>,
@@ -55,13 +53,16 @@ struct PushWorker {
 impl PushWorker {
     /// Create the DB table if needed and spawn the worker thread.
     fn init() -> Self {
-        // Load config defaults
+        // Load and validate Pushover config
         let cfg = Config::get();
-        let po = cfg.get_section("Pushover")
-            .expect("Missing Pushover section in config");
-        let _ = po.get("token").and_then(|v| v.as_str()).unwrap_or("");
-        let _ = po.get("user").and_then(|v| v.as_str()).unwrap_or("");
+        let po = cfg
+            .get_subsection("Pushover", "Pushover")
+            .expect("Missing 'Pushover->Pushover' subsection in config");
+        // Validate required keys
+        let _ = po.get("token").expect("Missing `token` in Pushover config");
+        let _ = po.get("user").expect("Missing `user` in Pushover config");
 
+        // Ensure table
         let _ = execute_non_query(
             r#"
             CREATE TABLE IF NOT EXISTS push (
@@ -101,12 +102,12 @@ impl PushWorker {
     fn worker_loop(rx: Receiver<Message>, stop: Arc<AtomicBool>) {
         let client = Client::new();
         let mut interval = Duration::from_millis(100);
-    
+
         while !stop.load(Ordering::SeqCst) {
             if let Ok(Message::Shutdown) = rx.try_recv() {
                 break;
             }
-    
+
             if let Ok(rows) = execute(
                 "SELECT rowid, timestamp, token, user, ttl, message, title \
                  FROM push WHERE failed = 0 ORDER BY timestamp",
@@ -122,7 +123,7 @@ impl PushWorker {
                         message:   match &row[5] { SqlValue::Text(s) => s.clone(), _ => continue },
                         title:     match &row[6] { SqlValue::Text(s) => s.clone(), _ => continue },
                     };
-    
+
                     let (sent, permanent) = send_push_with_retry(&client, &data);
                     if sent {
                         let _ = execute_non_query(
@@ -144,15 +145,13 @@ impl PushWorker {
             } else {
                 interval = std::cmp::min(interval * 2, Duration::from_secs(5));
             }
-    
+
             thread::sleep(interval);
         }
-    
+
         console_print("Push worker loop exiting.", "debug");
     }
-
 }
-    
 
 /// Helper: send one notification with retries & exponential backoff.
 fn send_push_with_retry(client: &Client, data: &PushData) -> (bool, bool) {
@@ -178,24 +177,21 @@ fn send_push_with_retry(client: &Client, data: &PushData) -> (bool, bool) {
             }
 
             Ok(resp) => {
-                let status = resp.status();
                 console_print(
                     &format!(
                         "API error [{}] on attempt {} for '{}'",
-                        status, attempt + 1, data.title
+                        resp.status(), attempt + 1, data.title
                     ),
                     "error",
                 );
-                last_err = None;
                 break;
             }
 
             Err(e) => {
-                let is_conn = e.is_connect() || e.is_timeout();
                 console_print(
                     &format!(
                         "{} on attempt {} for '{}': {}",
-                        if is_conn { "Connectivity" } else { "Request" },
+                        if e.is_connect() || e.is_timeout() { "Connectivity" } else { "Request" },
                         attempt + 1,
                         data.title,
                         e
@@ -222,7 +218,7 @@ fn send_push_with_retry(client: &Client, data: &PushData) -> (bool, bool) {
     }
 }
 
-/// Global, lazily‐initialized push worker.
+/// Global, lazily‑initialized push worker.
 static PUSH_WORKER: Lazy<PushWorker> = Lazy::new(PushWorker::init);
 
 /// Builder for sending a push notification.
@@ -244,16 +240,17 @@ impl PushBuilder {
         M: Into<String>,
     {
         let cfg = Config::get();
-        let po = cfg.get_section("Pushover")
-            .expect("Missing Pushover section in config");
-        let default_token = po.get("token")
-            .and_then(|v| v.as_str())
-            .expect("Missing token in Pushover config")
-            .to_string();
-        let default_user = po.get("user")
-            .and_then(|v| v.as_str())
-            .expect("Missing user in Pushover config")
-            .to_string();
+        let po = cfg
+            .get_subsection("Pushover", "Pushover")
+            .expect("Missing 'Pushover->Pushover' subsection in config");
+        let default_token = po
+            .get("token")
+            .cloned()
+            .expect("Missing `token` in Pushover config");
+        let default_user = po
+            .get("user")
+            .cloned()
+            .expect("Missing `user` in Pushover config");
 
         PushBuilder {
             title: title.into(),
