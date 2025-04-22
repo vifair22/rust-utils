@@ -98,20 +98,72 @@ my_utils = { path = "../my_utils" }
 
 - **`include_app_required_keys!("path/to/your/src/required_keys.yaml")`**  
   Macro to merge library defaults (from `required_keys.yaml`) with your application’s extra sections/keys at compile time.  
-  Place this at the top of your `main.rs` (before any `Config::get()`).
+  Place this at the top of your **`main.rs`** (before any calls to `Config::get()`):
+
+  ```rust
+  // src/main.rs
+  use my_utils::include_app_required_keys;
+  include_app_required_keys!("required_keys.yaml");
+  ```
 
 - **`Config::get() -> &Config`**  
-  - On first call, writes a blank `config.yaml` (with all required keys) next to the executable, then exits with a “please fill in” prompt.  
-  - On subsequent calls, reads & parses `config.yaml` and **validates** that every required key is present **and non‑empty**, or else exits with an error.  
-  - Also reads `main->logging->log_level` and calls `set_log_level(...)`, fatally exiting if the value isn’t one of `debug|info|warning|error`.  
-  - Returns a singleton `&Config` for the life of your program.
+  - **First call**: writes a blank `config.yaml` (with all required keys) next to the executable, dumps the expected schema to the console, then exits so you can fill it in.  
+  - **Subsequent calls**: reads & parses `config.yaml`, validates that every required key is present **and** non‑empty (empty strings or empty lists cause a fatal error), calls `set_log_level(...)` on `main->logging->log_level`, and returns a singleton `&Config`.
 
 - **Accessors**  
-  - **`get_subsection(section: &str, subsection: &str) -> Option<&IndexMap<String,String>>`**  
-    Fetch the key→value map for one subsection.  
-  - **`get_all() -> &IndexMap<String, IndexMap<String, IndexMap<String,String>>>`**  
-    Retrieve the entire nested schema→subsection→(key→value) mapping.
 
+  After `Config::get()` has run, you can fetch values from your filled‑in `config.yaml`:
+
+  ```rust
+  use serde_yaml::Value;
+  use my_utils::config_module::Config;
+
+  // 1) Get a simple string
+  let db_name: &str = Config::get()
+      .get_str("main", "database", "db_name");
+  println!("Database file: {}", db_name);
+
+  // 2) Get a list of strings
+  let raid_hosts: Vec<&str> = Config::get()
+      .get_str_list("Shutdown_targets", "UnRaid", "hosts");
+  for h in raid_hosts {
+      println!("Will shut down host: {}", h);
+  }
+
+  // 3) If you need raw access to arbitrary YAML values:
+  if let Some(sub) = Config::get().get_subsection("Control", "UPS") {
+      // sub: &IndexMap<String, Value>
+      for (key, val) in sub.iter() {
+          println!("{} → {:?}", key, val);
+      }
+  }
+
+  // 4) Or fetch the entire nested map
+  let all: &IndexMap<_, _> = Config::get().get_all();
+  ```
+
+- **Signatures**  
+  ```rust
+  impl Config {
+      /// Pull a required string (dies if missing or not a string).
+      pub fn get_str(&self, section: &str, subsection: &str, key: &str) -> &str;
+
+      /// Pull a required list of strings (dies if missing or not a sequence of strings).
+      pub fn get_str_list(&self, section: &str, subsection: &str, key: &str) -> Vec<&str>;
+
+      /// Raw map: key → arbitrary YAML `Value`.
+      pub fn get_subsection(
+          &self,
+          section: &str,
+          subsection: &str
+      ) -> Option<&IndexMap<String, serde_yaml::Value>>;
+
+      /// Entire nested map: section → subsection → (key → `Value`)
+      pub fn get_all(
+          &self
+      ) -> &IndexMap<String, IndexMap<String, IndexMap<String, serde_yaml::Value>>>;
+  }
+  ```
 ---
 
 ### `push_module`
