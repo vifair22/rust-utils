@@ -1,6 +1,6 @@
 use once_cell::sync::{Lazy, OnceCell};
 use serde::Deserialize;
-use serde_yaml;
+use serde_yaml::{self, Value};
 use colored::Colorize;
 use std::{fs, process::exit};
 use std::collections::HashSet;
@@ -16,7 +16,6 @@ pub const DEFAULT_REQUIRED_KEYS_YAML: &str = include_str!("../required_keys.yaml
 pub static EXT_REQUIRED_KEYS: OnceCell<String> = OnceCell::new();
 
 /// Public helper in the library to print a fatal error (in red) and exit.
-/// Downstream crates do **not** need to import or know about this; the macro calls it.
 pub fn extension_error_and_exit(msg: &str) -> ! {
     eprintln!("{}", msg.red());
     exit(1);
@@ -39,7 +38,6 @@ macro_rules! include_app_required_keys {
 
 /// Internal: the merged schema of default + optional extension.
 static REQUIRED_KEYS: Lazy<RequiredKeysSchema> = Lazy::new(|| {
-    // 1) parse our built‑in defaults
     let mut defaults: IndexMap<String, IndexMap<String, Vec<String>>> =
         serde_yaml::from_str(DEFAULT_REQUIRED_KEYS_YAML).unwrap_or_else(|e| {
             extension_error_and_exit(&format!(
@@ -48,7 +46,6 @@ static REQUIRED_KEYS: Lazy<RequiredKeysSchema> = Lazy::new(|| {
             ));
         });
 
-    // 2) if the app set EXT_REQUIRED_KEYS, merge it in
     if let Some(ext_yaml) = EXT_REQUIRED_KEYS.get() {
         if !ext_yaml.trim().is_empty() {
             let ext: IndexMap<String, IndexMap<String, Vec<String>>> =
@@ -61,7 +58,6 @@ static REQUIRED_KEYS: Lazy<RequiredKeysSchema> = Lazy::new(|| {
 
             for (section, ext_submap) in ext {
                 if let Some(def_submap) = defaults.get_mut(&section) {
-                    // existing section: ensure no clashes, then insert
                     for (subsec, keys) in ext_submap {
                         if def_submap.contains_key(&subsec) {
                             panic!(
@@ -81,7 +77,6 @@ static REQUIRED_KEYS: Lazy<RequiredKeysSchema> = Lazy::new(|| {
                         def_submap.insert(subsec, keys);
                     }
                 } else {
-                    // new section altogether: validate, then insert
                     for (subsec, keys) in &ext_submap {
                         let mut seen = HashSet::new();
                         for key in keys {
@@ -109,10 +104,10 @@ pub struct RequiredKeysSchema(
     pub IndexMap<String, IndexMap<String, Vec<String>>>
 );
 
-/// The runtime-loaded config values.
+/// The runtime-loaded config values, with arbitrary YAML values.
 #[derive(Debug, Deserialize)]
 pub struct AppConfig(
-    pub IndexMap<String, IndexMap<String, IndexMap<String, String>>>
+    pub IndexMap<String, IndexMap<String, IndexMap<String, Value>>> 
 );
 
 /// 1) If missing, write a blank template, dump it to console (with color), then exit.
@@ -125,21 +120,19 @@ fn load_config() -> AppConfig {
     path.push("config.yaml");
 
     if !path.exists() {
-        // build the blank template
         let mut template = IndexMap::new();
         for (section, subs) in &REQUIRED_KEYS.0 {
             let mut sub_map = IndexMap::new();
             for (subsec, keys) in subs {
                 let mut key_map = IndexMap::new();
                 for key in keys {
-                    key_map.insert(key.clone(), String::new());
+                    key_map.insert(key.clone(), Value::String(String::new()));
                 }
                 sub_map.insert(subsec.clone(), key_map);
             }
             template.insert(section.clone(), sub_map);
         }
 
-        // serialize & write
         let yaml = serde_yaml::to_string(&template).unwrap_or_else(|e| {
             extension_error_and_exit(&format!("Error: cannot serialize blank config: {}", e));
         });
@@ -147,7 +140,6 @@ fn load_config() -> AppConfig {
             extension_error_and_exit(&format!("Error: cannot write '{}': {}", path.display(), e));
         });
 
-        // colored console dump
         eprintln!(
             "{}",
             format!(
@@ -161,7 +153,6 @@ fn load_config() -> AppConfig {
         exit(1);
     }
 
-    // otherwise read & parse
     let contents = fs::read_to_string(&path).unwrap_or_else(|e| {
         extension_error_and_exit(&format!("Error: cannot read '{}': {}", path.display(), e));
     });
@@ -171,31 +162,40 @@ fn load_config() -> AppConfig {
     cfg
 }
 
-/// Ensure every required key exists and is non-empty.
+/// Ensure every required key exists and is non-null, non-empty (for strings) or non-empty (for sequences).
 fn validate_config(cfg: &AppConfig) {
     for (section, subs) in &REQUIRED_KEYS.0 {
-        let sec_map = cfg.0.get(section).unwrap_or_else(|| {
+        let sec_map = &cfg.0.get(section).unwrap_or_else(|| {
             extension_error_and_exit(&format!("Error: missing '{}' section", section));
         });
         for (subsec, keys) in subs {
-            let sub_map = sec_map.get(subsec).unwrap_or_else(|| {
+            let sub_map = &sec_map.get(subsec).unwrap_or_else(|| {
                 extension_error_and_exit(&format!(
                     "Error: missing '{}' subsection in '{}' section",
                     subsec, section
                 ));
             });
             for key in keys {
-                let val = sub_map.get(key).unwrap_or_else(|| {
+                let val = &sub_map.get(key).unwrap_or_else(|| {
                     extension_error_and_exit(&format!(
                         "Error: missing key '{}' under '{} -> {}'",
                         key, section, subsec
                     ));
                 });
-                if val.trim().is_empty() {
-                    extension_error_and_exit(&format!(
-                        "Error: value for key '{}' under '{} -> {}' is empty",
+                match val {
+                    Value::Null => extension_error_and_exit(&format!(
+                        "Error: value for key '{}' under '{} -> {}' is null",
                         key, section, subsec
-                    ));
+                    )),
+                    Value::String(s) if s.trim().is_empty() => extension_error_and_exit(&format!(
+                        "Error: string value for key '{}' under '{} -> {}' is empty",
+                        key, section, subsec
+                    )),
+                    Value::Sequence(seq) if seq.is_empty() => extension_error_and_exit(&format!(
+                        "Error: list for key '{}' under '{} -> {}' is empty",
+                        key, section, subsec
+                    )),
+                    _ => {}
                 }
             }
         }
@@ -212,10 +212,16 @@ impl Config {
         let mapping = load_config();
         validate_config(&mapping);
 
+        // FIX: extract a &str from the Value before calling set_log_level
         if let Some(main_sec) = mapping.0.get("main") {
             if let Some(logging_sec) = main_sec.get("logging") {
-                if let Some(level) = logging_sec.get("log_level") {
-                    set_log_level(level);
+                if let Some(val) = logging_sec.get("log_level") {
+                    let level_str = val
+                        .as_str()
+                        .unwrap_or_else(|| extension_error_and_exit(
+                            "Error: 'main -> logging -> log_level' must be a string",
+                        ));
+                    set_log_level(level_str);
                 }
             }
         }
@@ -229,19 +235,60 @@ impl Config {
         &INSTANCE
     }
 
-    /// Full map
-    pub fn get_all(
-        &self,
-    ) -> &IndexMap<String, IndexMap<String, IndexMap<String, String>>> {
-        &self.inner.0
+    /// Fetch a string value, or exit if missing/not a string.
+    pub fn get_str(&self, section: &str, subsection: &str, key: &str) -> &str {
+        let map = self
+            .get_subsection(section, subsection)
+            .unwrap_or_else(|| extension_error_and_exit(&format!(
+                "Missing {} -> {} -> {}",
+                section, subsection, key
+            )));
+        map.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| extension_error_and_exit(&format!(
+                "{} -> {} -> {} must be a string",
+                section, subsection, key
+            )))
     }
 
-    /// Single subsection
+    /// Fetch a list of strings, or exit if missing/not a list of strings.
+    pub fn get_str_list(&self, section: &str, subsection: &str, key: &str) -> Vec<&str> {
+        let map = self
+            .get_subsection(section, subsection)
+            .unwrap_or_else(|| extension_error_and_exit(&format!(
+                "Missing {} -> {} -> {}",
+                section, subsection, key
+            )));
+        match map.get(key) {
+            Some(Value::Sequence(seq)) => seq
+                .iter()
+                .map(|v| {
+                    v.as_str().unwrap_or_else(|| extension_error_and_exit(&format!(
+                        "{} -> {} -> {} list items must be strings",
+                        section, subsection, key
+                    )))
+                })
+                .collect(),
+            _ => extension_error_and_exit(&format!(
+                "{} -> {} -> {} must be a list of strings",
+                section, subsection, key
+            )),
+        }
+    }
+
+    /// Get raw subsection map
     pub fn get_subsection(
         &self,
         section: &str,
         subsection: &str,
-    ) -> Option<&IndexMap<String, String>> {
+    ) -> Option<&IndexMap<String, Value>> {
         self.inner.0.get(section)?.get(subsection)
+    }
+
+    /// Get entire nested map
+    pub fn get_all(
+        &self,
+    ) -> &IndexMap<String, IndexMap<String, IndexMap<String, Value>>> {
+        &self.inner.0
     }
 }

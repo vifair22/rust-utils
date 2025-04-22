@@ -196,14 +196,10 @@ fn worker_loop(db_path: PathBuf, rx: Receiver<Message>) {
 
 /// Read `db_name` from the `main->database` subsection and construct our singleton.
 static DB_MANAGER: Lazy<DbManager> = Lazy::new(|| {
-    let cfg = Config::get();
-    let main_db = cfg
-        .get_subsection("main", "database")
-        .expect("Missing 'database' subsection in 'main' section");
-    let db_name = main_db
-        .get("db_name")
-        .expect("Missing `db_name` in 'main->database'")
-        .to_string();
+    // use get_str to extract the string directly from Value
+    let db_name = Config::get()
+        .get_str("main", "database", "db_name")
+        .to_owned();
 
     let mut path = std::env::current_exe().unwrap();
     path.pop();

@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 use chrono::Utc;
+use serde_yaml::Value;
 
 use crate::{
     execute,
@@ -21,9 +22,9 @@ use crate::{
 };
 
 /// Maximum allowed characters per Pushover message.
-const MAX_CHARS: usize     = 1024;
+const MAX_CHARS: usize   = 1024;
 /// Maximum retry attempts.
-const MAX_RETRIES: usize   = 3;
+const MAX_RETRIES: usize = 3;
 /// Base delay seconds for exponential backoff.
 const BASE_DELAY_SECS: u64 = 1;
 
@@ -58,11 +59,14 @@ impl PushWorker {
         let po = cfg
             .get_subsection("Pushover", "notifications")
             .expect("Missing 'Pushover->notifications' subsection in config");
-        // Validate required keys
-        po.get("token")
-            .expect("Missing `token` in Pushover->notifications");
-        po.get("user")
-            .expect("Missing `user` in Pushover->notifications");
+
+        // Validate and extract token/user as strings
+        let _token = po.get("token")
+            .and_then(Value::as_str)
+            .expect("Missing or non‑string `token` in Pushover->notifications");
+        let _user  = po.get("user")
+            .and_then(Value::as_str)
+            .expect("Missing or non‑string `user` in Pushover->notifications");
 
         // Ensure table
         let _ = execute_non_query(
@@ -243,22 +247,24 @@ impl PushBuilder {
         let po = cfg
             .get_subsection("Pushover", "notifications")
             .expect("Missing 'Pushover->notifications' subsection in config");
-        let default_token = po
-            .get("token")
-            .cloned()
-            .expect("Missing `token` in Pushover->notifications");
-        let default_user = po
-            .get("user")
-            .cloned()
-            .expect("Missing `user` in Pushover->notifications");
+
+        // Extract token and user as strings
+        let default_token = po.get("token")
+            .and_then(Value::as_str)
+            .expect("Missing or non‑string `token` in Pushover->notifications")
+            .to_owned();
+        let default_user = po.get("user")
+            .and_then(Value::as_str)
+            .expect("Missing or non‑string `user` in Pushover->notifications")
+            .to_owned();
 
         PushBuilder {
-            title: title.into(),
-            message: message.into(),
+            title:     title.into(),
+            message:   message.into(),
             timestamp: Utc::now().timestamp(),
-            token: default_token,
-            user: default_user,
-            ttl: 86_400,
+            token:     default_token,
+            user:      default_user,
+            ttl:       86_400,
         }
     }
 
@@ -333,6 +339,5 @@ pub fn shutdown_push_worker() {
 /// Force the push subsystem up (create table, spawn worker, scheduler)
 pub fn initialize() {
     Lazy::force(&PUSH_WORKER);
-    console_print("Push worker initialized",  "debug");
-
+    console_print("Push worker initialized", "debug");
 }
