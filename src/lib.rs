@@ -12,25 +12,66 @@ pub use config_module::Config;
 pub mod push_module;
 pub use push_module::{ push, shutdown_push_worker };
 
-
-// Allow consumers (and our macro) to refer to `Lazy` via `$crate::Lazy`
+// Export once_cell’s Lazy
 pub use once_cell::sync::Lazy;
 
-/// A guard that initializes all subsystems on creation,
-/// and shuts them down when dropped.
+// only on Unix we bring in the Signals iterator
+#[cfg(unix)]
+mod os_signals {
+    use super::{shutdown_db, shutdown_logger, shutdown_push_worker};
+    use signal_hook::consts::signal::{SIGINT, SIGTERM};
+    use signal_hook::iterator::Signals;
+    use std::thread;
+    // bring in libc for _exit()
+    use libc;
+
+    pub fn register_signal_handlers() {
+        let mut signals = Signals::new(&[SIGINT, SIGTERM])
+            .expect("Failed to register unix signal handlers");
+        thread::spawn(move || {
+            for sig in signals.forever() {
+                eprintln!("Received signal {:?}, shutting down…", sig);
+                // flush & stop subsystems
+                shutdown_logger();
+                shutdown_push_worker();
+                shutdown_db();
+                // immediately exit (no atexit, no TLS panics)
+                unsafe { libc::_exit(0) };
+            }
+        });
+    }
+}
+
+// on Windows (and as a universal fallback) use the ctrlc crate
+#[cfg(windows)]
+mod os_signals {
+    use super::{shutdown_db, shutdown_logger, shutdown_push_worker};
+    pub fn register_signal_handlers() {
+        ctrlc::set_handler(move || {
+            eprintln!("Received Ctrl‑C or termination event, shutting down…");
+            shutdown_logger();
+            shutdown_push_worker();
+            shutdown_db();
+            std::process::exit(0);
+        })
+        .expect("Error setting Ctrl-C handler");
+    }
+}
+
+// re‑export the one correct for this platform
+use os_signals::register_signal_handlers;
+
 pub struct AppGuard;
 
 impl AppGuard {
-    /// Bring up DB → Logging → Push in that order.
     pub fn init() -> Self {
-        // 1. DB (creates the file, spawns the thread)
+        // bring up DB → Logging → Push
         db_module::initialize();
-
-        // 2. Logging (creates the logs table, starts its worker)
         log_module::initialize();
-
-        // 3. Push (creates the push table, starts its worker)
         push_module::initialize();
+
+        // now install our platform‐specific hooks
+        register_signal_handlers();
 
         AppGuard
     }
@@ -38,9 +79,8 @@ impl AppGuard {
 
 impl Drop for AppGuard {
     fn drop(&mut self) {
-        // Shutdown in reverse order
-        shutdown_logger();         // flush & stop logging
-        shutdown_push_worker();    // stop push worker
-        shutdown_db();             // stop DB thread
+        shutdown_logger();
+        shutdown_push_worker();
+        shutdown_db();
     }
 }

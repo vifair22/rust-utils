@@ -7,11 +7,25 @@ edition = "2024"
 chrono = "0.4.40"
 colored = "3.0.0"
 ctor = "0.4.1"
+ctrlc = "3.4.6"
 indexmap = {version = "2.9.0", features = ["serde"] }
 libc = "0.2.172"
 once_cell = "1.21.3"
-reqwest = {version = "0.12.15", features = ["blocking"] }
+reqwest = { version = "0.12.15", default-features = false, features = [ "blocking", "json" ]}
 rusqlite = {version = "0.35.0", features = ["bundled"] }
 serde = {version = "1.0.219", features = ["derive"] }
 serde_yaml = "0.9.34"
+signal-hook = { version = "0.3.17", features = ["iterator"] }
 thiserror = "2.0.12"
+
+[target.x86_64-unknown-linux-gnu]
+pre-build = [
+    "dpkg --add-architecture $CROSS_DEB_ARCH",
+    "apt-get update && apt-get install --assume-yes libssl-dev:$CROSS_DEB_ARCH"
+]
+
+[target.aarch64-unknown-linux-gnu]
+pre-build = [
+    "dpkg --add-architecture $CROSS_DEB_ARCH",
+    "apt-get update && apt-get install --assume-yes libssl-dev:$CROSS_DEB_ARCH"
+]
